@@ -1,9 +1,9 @@
 """
-KROK 5: Generowanie propozycji współpracy (Collaboration Proposal Generator — Wszystkie Dziedziny)
-Projekt: Weimar Research Hub
-Cel: Dla wybranych 2-3 naukowców automatycznie proponować spójny temat wspólnych badań,
-     podział kompetencji (pakiety robocze) oraz potencjalne rezultaty.
-Technologie: LLM (OpenAI API / lokalny generator semantyczny), Python.
+STEP 5: Collaboration Proposal Generator (All Scientific Disciplines)
+Project: Weimar Research Hub
+Goal: For 2–3 selected researchers, automatically generate a coherent joint research title,
+      scientific rationale, work package division (WP1–WP4), timeline, and expected outcomes.
+Technologies: Optional OpenAI API / deterministic structured semantic generator, Python.
 """
 
 import json
@@ -18,25 +18,27 @@ if str(ROOT_DIR) not in sys.path:
 
 from config import PROFILES_FILE
 
-# Krótkie kody domen do budowania zgrabnych akronimów i spójnych tematów projektów
+# Short domain codes and academic phrases for project titles & acronyms
 DOMAIN_META = {
-    "Informatyka i Sztuczna Inteligencja": ("AI", "algorytmów sztucznej inteligencji i analizy danych"),
-    "Medycyna i Nauki o Zdrowiu": ("MED", "diagnostyki klinicznej i medycyny translacyjnej"),
-    "Biologia, Genetyka i Biotechnologia": ("BIO", "biologii molekularnej i biotechnologii"),
-    "Fizyka, Astronomia i Technologie Kwantowe": ("PHYS", "zaawansowanej fizyki i technologii kwantowych"),
-    "Chemia i Inżynieria Materiałowa": ("MAT", "nowych materiałów funkcjonalnych i inżynierii chemicznej"),
-    "Inżynieria, Energetyka i Robotyka": ("ENG", "nowoczesnej inżynierii systemów i czystej energii"),
-    "Matematyka i Statystyka": ("MATH", "modelowania matematycznego i analizy stochastycznej"),
-    "Nauki o Ziemi, Klimacie i Środowisku": ("ECO", "zrównoważonego środowiska i monitoringu klimatu"),
-    "Nauki Społeczne, Ekonomia i Psychologia": ("SOC", "analiz społeczno-ekonomicznych i polityk innowacji"),
+    "Computer Science & AI": ("AI", "Artificial Intelligence & Computational Modeling"),
+    "Medicine & Health Sciences": ("MED", "Clinical Diagnostics & Translational Medicine"),
+    "Biology, Genetics & Biotechnology": ("BIO", "Molecular Biology & Biotechnology"),
+    "Physics, Astronomy & Quantum Tech": ("PHYS", "Applied Physics & Quantum Technologies"),
+    "Chemistry & Materials Science": ("MAT", "Functional Materials & Chemical Engineering"),
+    "Engineering, Energy & Robotics": ("ENG", "Intelligent Systems & Clean Energy Engineering"),
+    "Mathematics & Statistics": ("MATH", "Mathematical Modeling & Stochastic Analysis"),
+    "Earth, Climate & Environmental Science": ("ECO", "Climate Intelligence & Environmental Resilience"),
+    "Social Sciences, Economics & Psychology": ("SOC", "Socio-Economic Policy & Innovation Analytics"),
 }
 
+
 def shorten_skill(skill):
-    """Skraca zbyt długie etykiety tematyczne z OpenAlex do zgrabnej frazy."""
+    """Shortens overly verbose OpenAlex topic labels into crisp academic phrases."""
     if not skill:
-        return "badania specjalistyczne"
+        return "specialized research methods"
     words = skill.split()
     return " ".join(words[:4]) if len(words) > 4 else skill
+
 
 class ProposalGenerator:
     def __init__(self, data_file=PROFILES_FILE):
@@ -50,57 +52,62 @@ class ProposalGenerator:
             data = json.load(f)
         self.by_id = {r["openalex_id"]: r for r in data}
 
-    def _try_llm_proposal(self, selected):
+    def _try_llm_proposal(self, selected, focus_topic=""):
         api_key = os.environ.get("OPENAI_API_KEY")
         if not api_key:
             return None
         try:
-            import requests
+            import urllib.request
             desc = "\n".join([
-                f"- {r['name']} ({r['affiliation']}, {r['country']}): dyscyplina {r.get('field')}, kompetencje: {', '.join(r.get('competencies', [])[:4])}"
+                f"- {r['name']} ({r['affiliation']}, {r['country']}): discipline {r.get('field')}, competencies: {', '.join(r.get('competencies', [])[:4])}"
                 for r in selected
             ])
+            focus_clause = f"\nRequested strategic focus: {focus_topic}" if focus_topic else ""
             prompt = (
-                f"Zaproponuj po polsku wspólny projekt badawczy dla konsorcjum naukowców:\n{desc}\n"
-                f"Zwróć wyłącznie poprawny JSON z kluczami: project_title (string), acronym (string), scientific_rationale (string)."
+                f"Propose a joint European research grant project in English for the following consortium:\n{desc}{focus_clause}\n"
+                f"Return valid JSON only with keys: project_title (string), acronym (string), scientific_rationale (string)."
             )
-            resp = requests.post(
+            payload = json.dumps({
+                "model": "gpt-4o-mini",
+                "messages": [{"role": "user", "content": prompt}],
+                "response_format": {"type": "json_object"},
+                "temperature": 0.5,
+                "max_tokens": 420
+            }).encode("utf-8")
+            req = urllib.request.Request(
                 "https://api.openai.com/v1/chat/completions",
+                data=payload,
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                json={
-                    "model": "gpt-4o-mini",
-                    "messages": [{"role": "user", "content": prompt}],
-                    "response_format": {"type": "json_object"},
-                    "temperature": 0.5,
-                    "max_tokens": 400
-                },
-                timeout=15
+                method="POST"
             )
-            if resp.status_code == 200:
-                return json.loads(resp.json()["choices"][0]["message"]["content"])
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                return json.loads(body["choices"][0]["message"]["content"])
         except Exception:
             pass
         return None
 
-    def generate_proposal(self, researcher_ids):
-        """Generuje spójną propozycję projektu badawczego dla 2 lub 3 wybranych naukowców."""
+    def generate_proposal(self, researcher_ids, focus_topic=""):
+        """Generates a structured English research collaboration proposal for 2 or 3 researchers."""
         if not (2 <= len(researcher_ids) <= 3):
-            return {"error": "Należy wybrać dokładnie 2 lub 3 naukowców."}
+            return {"error": "Please select exactly 2 or 3 researchers."}
 
         selected = [self.by_id.get(rid) for rid in researcher_ids if self.by_id.get(rid)]
         if len(selected) != len(researcher_ids):
-            return {"error": "Nie odnaleziono niektórych naukowców w bazie."}
+            return {"error": "One or more selected researchers could not be found."}
 
+        focus_topic = (focus_topic or "").strip()
         names = [r.get("name") for r in selected]
         affils = [f"{r.get('affiliation')} ({r.get('country')})" for r in selected]
-        domains = [r.get("primary_domain", "Nauki Ścisłe") for r in selected]
+        countries = sorted(list({r.get("country") for r in selected if r.get("country")}))
+        is_weimar_triangle = set(countries) == {"PL", "DE", "FR"}
+        domains = [r.get("primary_domain", "Multidisciplinary Science") for r in selected]
         fields = [r.get("field", "Research") for r in selected]
 
-        # Kody i opisy dla budowania eleganckiego tytułu i akronimu
         codes = []
         phrases = []
         for dom in domains:
-            code, phrase = DOMAIN_META.get(dom, ("SCI", "badań interdyscyplinarnych"))
+            code, phrase = DOMAIN_META.get(dom, ("SCI", "Interdisciplinary Research"))
             if code not in codes:
                 codes.append(code)
             if phrase not in phrases:
@@ -111,40 +118,52 @@ class ProposalGenerator:
             for r in selected
         ]
 
-        llm_override = self._try_llm_proposal(selected)
+        llm_override = self._try_llm_proposal(selected, focus_topic)
 
         if llm_override and llm_override.get("project_title"):
             project_title = llm_override["project_title"]
             acronym = llm_override.get("acronym", f"WEIMAR-{'-'.join(codes[:3])}")
             rationale = llm_override.get("scientific_rationale", "")
+            generation_engine = "OpenAI LLM + Structured Synthesis"
         else:
+            generation_engine = "Structured Semantic Synthesis"
             acronym = f"WEIMAR-{'-'.join(codes[:3])}"
-            if len(phrases) == 1:
+            if focus_topic:
                 project_title = (
-                    f"Europejska platforma badawcza w zakresie {phrases[0]}: "
-                    f"synergia metod {focus_skills[0]} oraz {focus_skills[1]}"
+                    f"{focus_topic}: Cross-Disciplinary Framework Integrating "
+                    f"{phrases[0]} with {phrases[-1] if len(phrases) > 1 else focus_skills[-1]}"
+                )
+            elif len(phrases) == 1:
+                project_title = (
+                    f"European Collaborative Platform for {phrases[0]}: "
+                    f"Synergizing {focus_skills[0]} and {focus_skills[1]}"
                 )
             elif len(phrases) == 2:
                 project_title = (
-                    f"Interdyscyplinarna integracja {phrases[0]} z obszarami {phrases[1]} "
-                    f"w oparciu o {focus_skills[0]}"
+                    f"Interdisciplinary Integration of {phrases[0]} and {phrases[1]} "
+                    f"Enabled by {focus_skills[0]}"
                 )
             else:
                 project_title = (
-                    f"Trójstronny program badawczy na styku {phrases[0]}, {phrases[1]} "
-                    f"oraz {phrases[2]}"
+                    f"Trilateral Research Initiative Bridging {phrases[0]}, "
+                    f"{phrases[1]}, and {phrases[2]}"
                 )
 
             unique_fields = ", ".join(dict.fromkeys(fields))
+            focus_sentence = (
+                f" Specifically aligned with the priority theme \"{focus_topic}\", the consortium targets measurable scientific and translational impact."
+                if focus_topic else ""
+            )
             rationale = (
-                f"Projekt łączy komplementarne ośrodki z {', '.join(affils)} w celu rozwiązania złożonych "
-                f"wyzwań badawczych wymagających współpracy dyscyplin: {unique_fields}. "
-                f"Zestawienie zaplecza metodycznego ({'; '.join(focus_skills)}) umożliwia przejście od badań "
-                f"cząstkowych do kompleksowej walidacji teoretycznej i eksperymentalnej na poziomie europejskim."
+                f"This initiative unites complementary research groups from {', '.join(affils)} to tackle "
+                f"complex scientific challenges spanning {unique_fields}. Combining proven methodological assets "
+                f"({'; '.join(focus_skills)}) enables a seamless transition from theoretical foundations to "
+                f"cross-institutional validation at the European scale.{focus_sentence}"
             )
 
         work_packages = []
         competency_division = {}
+        invalid_titles = {"Brak tytułu", "Bez tytułu", "Untitled publication", ""}
 
         for idx, r in enumerate(selected, 1):
             r_name = r.get("name")
@@ -152,75 +171,119 @@ class ProposalGenerator:
             r_field = r.get("field", r.get("primary_domain"))
             r_domain = r.get("primary_domain")
             r_skills = [shorten_skill(s) for s in (r.get("competencies") or [])[:4]]
-            r_pubs = [p.get("title") for p in r.get("publications", []) if p.get("title") and p.get("title") != "Brak tytułu"][:1]
-            pub_ref = f"„{r_pubs[0]}”" if r_pubs else "dotychczasowy dorobek zespołu"
+            r_pubs = [p.get("title") for p in r.get("publications", []) if (p.get("title") or "").strip() not in invalid_titles][:1]
+            pub_ref = f'"{r_pubs[0]}"' if r_pubs else "the group's prior peer-reviewed portfolio"
+
+            tasks = [
+                f"Design and deliver the core research module covering {', '.join(r_skills[:2]) if r_skills else r_field}.",
+                f"Extend foundational methodology established in {pub_ref}.",
+                f"Host bilateral doctoral visits and conduct local verification at {r_affil}."
+            ]
+            deliverable = f"D{idx}.1 — Validated {r_field} methodology, open dataset, and technical report"
 
             role_desc = {
-                "lider_obszaru": f"Kierownik Pakietu Roboczego WP{idx}",
-                "afiliacja": f"{r_affil} ({r.get('country')})",
-                "domena": f"{r_field} ({r_domain})",
-                "wnoszone_kompetencje": r_skills,
-                "kluczowe_zadania": [
-                    f"Opracowanie komponentu badawczego w zakresie: {', '.join(r_skills[:2]) if r_skills else r_field}.",
-                    f"Wykorzystanie i rozwój metodologii z pracy: {pub_ref}.",
-                    f"Wymiana naukowa doktorantów i walidacja wyników w laboratorium {r_affil}."
-                ]
+                "role_title": f"Work Package WP{idx} Leader",
+                "affiliation": f"{r_affil} ({r.get('country')})",
+                "domain": f"{r_field} ({r_domain})",
+                "contributed_competencies": r_skills,
+                "reference_publication": r_pubs[0] if r_pubs else None,
+                "key_tasks": tasks
             }
             competency_division[r_name] = role_desc
 
             work_packages.append({
                 "wp_id": f"WP{idx}",
-                "nazwa": f"Komponent specjalistyczny: {r_field}",
-                "lider": f"{r_name} ({r_affil})",
-                "zadania": role_desc["kluczowe_zadania"]
+                "title": f"Specialized Research Stream: {r_field}",
+                "leader": f"{r_name} ({r_affil}, {r.get('country')})",
+                "duration": f"M1–M{24 if idx == 1 else 28}",
+                "deliverable": deliverable,
+                "tasks": tasks
             })
 
+        integration_wp_id = f"WP{len(selected) + 1}"
         work_packages.append({
-            "wp_id": f"WP{len(selected) + 1}",
-            "nazwa": "Integracja interdyscyplinarna, wspólna walidacja i przygotowanie wniosku grantowego",
-            "lider": "Całe konsorcjum (PL–DE–FR)",
-            "zadania": [
-                "Połączenie wyników prac teoretycznych, eksperymentalnych i obliczeniowych w spójny model.",
-                "Wspólna walidacja na rzeczywistych zbiorach danych lub próbkach laboratoryjnych.",
-                "Przygotowanie wspólnych publikacji oraz aplikacji do programów Horizon Europe / NCN–DFG–ANR."
+            "wp_id": integration_wp_id,
+            "title": "Cross-Disciplinary Integration, Joint Validation & Grant Dissemination",
+            "leader": "Full Consortium (" + " – ".join(countries) + ")",
+            "duration": "M18–M36",
+            "deliverable": f"D{len(selected) + 1}.1 — Integrated benchmark suite, Q1 co-publications & Horizon Europe submission",
+            "tasks": [
+                "Synthesize computational, theoretical, and experimental components into a unified framework.",
+                "Execute joint validation across multi-institutional datasets and benchmark scenarios.",
+                "Co-author high-impact Q1 publications and prepare follow-on Horizon Europe / NCN–DFG–ANR proposals."
             ]
         })
 
+        timeline_milestones = [
+            {
+                "phase": "Year 1 (M1–M12)",
+                "title": "Foundation & Data Alignment",
+                "details": "Kick-off workshop, shared data protocols, baseline replication, and initial doctoral mobility."
+            },
+            {
+                "phase": "Year 2 (M13–M24)",
+                "title": "Core Methodological Synergy",
+                "details": "Cross-WP technical integration, intermediate benchmark validation, and first joint conference papers."
+            },
+            {
+                "phase": "Year 3 (M25–M36)",
+                "title": "Validation, Open Science & Scaling",
+                "details": "Full-scale validation, open-source artifact release, Q1 journal submissions, and follow-on ERC/Horizon application."
+            }
+        ]
+
+        funding_programs = [
+            "Horizon Europe — Pillar II Collaborative Research",
+            "NCN – DFG – ANR Trilateral Weimar Triangle Scheme" if is_weimar_triangle else "Bilateral NCN / DFG / ANR Joint Research Call",
+            "ERC Synergy Grant"
+        ]
+
         expected_outcomes = {
-            "publikacje": [
-                f"3–4 wspólne artykuły w renomowanych czasopismach Q1 łączących dyscypliny {', '.join(dict.fromkeys(fields[:3]))}",
-                "Prezentacja wyników na wiodących międzynarodowych kongresach naukowych"
+            "publications": [
+                f"3–4 joint Q1 peer-reviewed journal articles bridging {', '.join(dict.fromkeys(fields[:3]))}",
+                "Keynote and workshop presentations at flagship international scientific conferences"
             ],
-            "oprogramowanie_i_artefakty": [
-                "Wspólne repozytorium narzędzi, modeli obliczeniowych lub otwartych protokołów badawczych (Open Science)",
-                "Zunifikowany zbiór danych benchmarkowych i dokumentacja metodologiczna"
+            "software_and_artifacts": [
+                "Open-science repository containing reproducible code, computational models, and experimental protocols",
+                "Curated cross-institutional benchmark dataset with comprehensive methodological documentation"
             ],
-            "aplikacje_grantowe": [
-                "Wniosek do programu Horizon Europe (ERC Synergy / Cluster Research & Innovation)",
-                "Trójstronny projekt polsko-niemiecko-francuski (NCN – DFG – ANR w ramach Trójkąta Weimarskiego)"
-            ],
-            "wymiar_miedzynarodowy": (
-                "Trwałe partnerstwo pomiędzy ośrodkami w Polsce, Niemczech i Francji, w tym wspólne "
-                "promotorstwa doktoratów (co-tutelle) i wymiana kadry badawczej."
+            "grant_applications": funding_programs,
+            "international_impact": (
+                "Sustainable long-term partnership across Poland, Germany, and France, including joint PhD "
+                "co-supervision (co-tutelle), early-career researcher mobility, and shared laboratory access."
+                if is_weimar_triangle else
+                f"Strengthened European research bridge across {' & '.join(countries)}, enabling joint PhD "
+                f"co-supervision and follow-on Weimar Triangle consortium expansion."
             )
         }
 
         proposal = {
             "project_title": project_title,
             "acronym": acronym,
+            "focus_topic": focus_topic or None,
+            "generation_engine": generation_engine,
+            "is_weimar_triangle": is_weimar_triangle,
+            "countries_covered": countries,
+            "duration_months": 36,
+            "estimated_budget_eur": "€1.2M – €1.8M" if len(selected) == 3 else "€750K – €1.1M",
+            "funding_programs": funding_programs,
             "consortium": [
                 {
+                    "id": r.get("openalex_id"),
                     "name": r.get("name"),
                     "affiliation": r.get("affiliation"),
+                    "affiliation_full": r.get("affiliation_full") or r.get("affiliation"),
                     "country": r.get("country"),
                     "field": r.get("field"),
-                    "domain": r.get("primary_domain")
+                    "domain": r.get("primary_domain"),
+                    "h_index": r.get("h_index", 0)
                 }
                 for r in selected
             ],
             "scientific_rationale": rationale,
             "competency_division": competency_division,
             "work_packages": work_packages,
+            "timeline_milestones": timeline_milestones,
             "expected_outcomes": expected_outcomes
         }
 
@@ -248,9 +311,10 @@ class ProposalGenerator:
 
         return proposal
 
+
 if __name__ == "__main__":
     gen = ProposalGenerator()
     keys = list(gen.by_id.keys())
     if len(keys) >= 3:
         prop = gen.generate_proposal([keys[0], keys[1], keys[2]])
-        print(f"TYTUŁ: {prop['project_title']}\nAKRONIM: {prop['acronym']}")
+        print(f"TITLE:   {prop['project_title']}\nACRONYM: {prop['acronym']}")

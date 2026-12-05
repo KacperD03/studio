@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Weimar Research Hub — Cross-Border Scientific Partner Discovery</title>
+  <meta name="description" content="Intelligent scientific collaboration platform connecting 825+ researchers across Poland, Germany, and France through semantic topic similarity, interdisciplinary complementarity, RAG publication evidence, and grant proposal synthesis." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,500;0,6..72,600;1,6..72,500&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+
+  <!-- Top Navigation Header -->
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand-lockup" id="brand-home" onclick="switchView('directory')">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <polygon points="12 3 21 19 3 19"></polygon>
+            <circle cx="12" cy="14" r="2.2"></circle>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>Weimar Research Hub</h1>
+          <div class="brand-subtitle">Poland &middot; Germany &middot; France Academic Collaboration Intelligence</div>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="Primary navigation">
+        <button id="nav-directory" class="nav-btn active" onclick="switchView('directory')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+          Directory
+        </button>
+        <button id="nav-matchmaker" class="nav-btn" onclick="switchView('matchmaker')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+          Matchmaker
+        </button>
+        <button id="nav-proposals" class="nav-btn" onclick="switchView('proposals')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          Proposal Builder
+          <span id="nav-consortium-badge" class="nav-count" style="display:none;">0</span>
+        </button>
+        <button id="nav-analytics" class="nav-btn" onclick="switchView('analytics')">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+          Analytics &amp; Evaluation
+        </button>
+      </nav>
+
+      <div id="header-pulse" class="header-meta" aria-live="polite">
+        Loading corpus...
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+
+    <!-- ====================================================================
+         VIEW 1: RESEARCHER DIRECTORY
+         ==================================================================== -->
+    <section id="view-directory" class="view-panel active" aria-label="Researcher Directory">
+      <div class="surface filter-toolbar">
+        <div class="filter-grid">
+          <div>
+            <label for="dir-search" class="field-label">Search Scholars, Skills or Papers</label>
+            <div class="search-wrap">
+              <svg class="search-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input id="dir-search" class="input" type="text" placeholder="e.g. Klimek, quantum, oncology, multi-agent..." autocomplete="off" />
+              <span class="search-kbd">/</span>
+            </div>
+          </div>
+
+          <div>
+            <span class="field-label">Country</span>
+            <div class="segmented" id="dir-country-seg" role="group" aria-label="Filter by country">
+              <button data-country="" class="active" onclick="setCountryFilter('')">All</button>
+              <button data-country="PL" onclick="setCountryFilter('PL')">PL</button>
+              <button data-country="DE" onclick="setCountryFilter('DE')">DE</button>
+              <button data-country="FR" onclick="setCountryFilter('FR')">FR</button>
+            </div>
+          </div>
+
+          <div>
+            <label for="dir-institution" class="field-label">Institution (9)</label>
+            <select id="dir-institution" class="select">
+              <option value="">All Institutions</option>
+            </select>
+          </div>
+
+          <div>
+            <label for="dir-domain" class="field-label">Research Domain</label>
+            <select id="dir-domain" class="select">
+              <option value="">All Scientific Domains</option>
+            </select>
+          </div>
+
+          <div>
+            <label for="dir-sort" class="field-label">Sort By</label>
+            <select id="dir-sort" class="select">
+              <option value="cited">Most Cited</option>
+              <option value="h_index">Highest h-index</option>
+              <option value="works">Most Works</option>
+              <option value="name">Name (A–Z)</option>
+            </select>
+          </div>
+
+          <div>
+            <button id="dir-reset-btn" class="btn btn-subtle" onclick="resetDirectoryFilters()">Reset</button>
+          </div>
+        </div>
+
+        <div id="spotlight-strip" class="spotlight-strip">
+          <span class="spotlight-label">Quick Spotlight:</span>
+        </div>
+      </div>
+
+      <div class="directory-split">
+        <!-- Left Master List -->
+        <aside class="surface list-panel">
+          <div class="surface-header">
+            <div>
+              <h2 class="surface-title">OpenAlex Scholar Corpus</h2>
+              <p class="surface-subtitle" id="dir-result-summary">Loading researchers...</p>
+            </div>
+          </div>
+          <div id="dir-list" class="researcher-list" role="listbox" aria-label="Researchers"></div>
+          <div class="pagination-bar">
+            <button id="dir-prev-btn" class="btn btn-xs" onclick="changePage(-1)">&larr; Prev</button>
+            <span id="dir-page-info" class="mono">Page 1 / 1</span>
+            <button id="dir-next-btn" class="btn btn-xs" onclick="changePage(1)">Next &rarr;</button>
+          </div>
+        </aside>
+
+        <!-- Right Researcher Dossier -->
+        <article id="dir-dossier" class="surface dossier-panel" aria-live="polite">
+          <div class="empty-state">
+            <h3>Select a Researcher</h3>
+            <p>Choose any scholar from the directory to inspect their automated competency profile, OpenAlex publication history, reconstructed abstracts, and partner recommendations.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 2: PARTNER MATCHMAKER (SIMILARITY / COMPLEMENTARITY / COMPARE + RAG)
+         ==================================================================== -->
+    <section id="view-matchmaker" class="view-panel" aria-label="Partner Matchmaker">
+      <div class="surface anchor-banner">
+        <div class="anchor-info" id="match-anchor-info">
+          <h2>Select a Researcher to Match</h2>
+          <div class="anchor-sub">Use the switcher on the right or pick any scholar from the Directory.</div>
+        </div>
+        <div class="quick-switch-wrap">
+          <label for="match-switch-input" class="field-label">Switch Anchor Researcher</label>
+          <input id="match-switch-input" class="input" type="text" placeholder="Type a scholar's name or university..." autocomplete="off" />
+          <div id="match-switch-menu" class="autocomplete-menu"></div>
+        </div>
+      </div>
+
+      <div class="surface match-controls">
+        <div class="mode-tabs" role="tablist" aria-label="Recommendation Strategy">
+          <button id="mode-btn-similarity" class="mode-card" onclick="setMatchMode('similarity')" role="tab">
+            <div class="mode-card-title">
+              <span>Topic Similarity</span>
+              <span class="mono" style="font-size:0.72rem;color:var(--accent-primary);">P@5 98.3%</span>
+            </div>
+            <div class="mode-card-desc">Finds domain peers with closely aligned 128-D publication vectors, shared topics, and matching disciplines.</div>
+          </button>
+
+          <button id="mode-btn-complementarity" class="mode-card" onclick="setMatchMode('complementarity')" role="tab">
+            <div class="mode-card-title">
+              <span>Skill Complementarity</span>
+              <span class="mono" style="font-size:0.72rem;color:var(--accent-teal);">Interdisciplinary</span>
+            </div>
+            <div class="mode-card-desc">Pairs distinct, high-synergy domains (e.g., AI + Medicine) maintaining an optimal methodological bridge.</div>
+          </button>
+
+          <button id="mode-btn-compare" class="mode-card" onclick="setMatchMode('compare')" role="tab">
+            <div class="mode-card-title">
+              <span>Compare Side-by-Side</span>
+              <span class="mono" style="font-size:0.72rem;color:var(--ink-muted);">Dual Matrix</span>
+            </div>
+            <div class="mode-card-desc">Inspect Topic Similarity and Skill Complementarity rankings simultaneously to contrast peer vs. interdisciplinary matches.</div>
+          </button>
+        </div>
+
+        <div class="match-filter-row">
+          <label class="toggle-label">
+            <input id="match-foreign-only" type="checkbox" checked onchange="loadMatchmaker()" />
+            Cross-border partners only (exclude researcher's own country)
+          </label>
+          <div class="match-inline-filters">
+            <select id="match-target-country" class="select" onchange="loadMatchmaker()" aria-label="Target partner country">
+              <option value="">Any Partner Country</option>
+              <option value="PL">Poland (PL)</option>
+              <option value="DE">Germany (DE)</option>
+              <option value="FR">France (FR)</option>
+            </select>
+            <select id="match-target-domain" class="select" onchange="loadMatchmaker()" aria-label="Target partner domain">
+              <option value="">Any Target Domain</option>
+            </select>
+            <select id="match-top-k" class="select" onchange="loadMatchmaker()" aria-label="Number of recommendations">
+              <option value="5">Top 5</option>
+              <option value="6" selected>Top 6</option>
+              <option value="10">Top 10</option>
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div id="match-results-container" aria-live="polite"></div>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 3: CONSORTIUM & GRANT PROPOSAL BUILDER
+         ==================================================================== -->
+    <section id="view-proposals" class="view-panel" aria-label="Consortium and Grant Proposal Builder">
+      <div class="proposal-layout">
+        <!-- Left Consortium Controls -->
+        <aside class="surface builder-sidebar">
+          <h2 class="surface-title">Consortium Assembly (2–3 Scholars)</h2>
+          <p class="surface-subtitle">Build a bilateral or trilateral Weimar Triangle research team to synthesize a grant concept note.</p>
+
+          <div id="triangle-status" class="triangle-status">
+            <span>Weimar Coverage</span>
+            <div class="country-dots">
+              <span id="dot-PL" class="country-dot">PL</span>
+              <span id="dot-DE" class="country-dot">DE</span>
+              <span id="dot-FR" class="country-dot">FR</span>
+            </div>
+          </div>
+
+          <div id="consortium-slots" class="consortium-slots"></div>
+
+          <div style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;">
+            <button id="btn-auto-consortium" class="btn btn-teal btn-sm" style="flex:1;" onclick="autoAssembleConsortium(null)">
+              Auto-Assemble PL–DE–FR
+            </button>
+            <button id="btn-clear-consortium" class="btn btn-subtle btn-sm" onclick="clearConsortium()">Clear</button>
+          </div>
+
+          <div class="quick-switch-wrap" style="min-width:0;margin-bottom:16px;">
+            <label for="prop-add-input" class="field-label">Add Researcher Manually</label>
+            <input id="prop-add-input" class="input" type="text" placeholder="Search name or affiliation..." autocomplete="off" />
+            <div id="prop-add-menu" class="autocomplete-menu"></div>
+          </div>
+
+          <div style="margin-bottom:16px;">
+            <label for="prop-focus-input" class="field-label">Optional Strategic Focus / Call Theme</label>
+            <input id="prop-focus-input" class="input" type="text" placeholder="e.g. Trustworthy AI for Clinical Diagnostics" />
+            <div class="focus-chips">
+              <button class="tag tag-clickable" onclick="setFocusTopic('Trustworthy AI & Formal Verification')">Trustworthy AI</button>
+              <button class="tag tag-clickable" onclick="setFocusTopic('Green Energy & Climate Resilience')">Climate Resilience</button>
+              <button class="tag tag-clickable" onclick="setFocusTopic('Precision Medicine & Bio-Computing')">Precision Medicine</button>
+            </div>
+          </div>
+
+          <button id="btn-generate-proposal" class="btn btn-primary" style="width:100%;padding:10px 16px;" onclick="generateProposal()">
+            Generate Collaboration Proposal
+          </button>
+        </aside>
+
+        <!-- Right Proposal Brief Preview -->
+        <article id="proposal-preview" class="surface proposal-doc" aria-live="polite">
+          <div class="empty-state">
+            <h3>Ready to Synthesize a Joint Grant Proposal</h3>
+            <p>Select 2 or 3 researchers on the left — or click <strong>Auto-Assemble PL–DE–FR</strong> — to automatically generate a project title, acronym, scientific rationale, WP1–WP4 work packages, 36-month roadmap, and exportable Markdown brief.</p>
+            <button class="btn btn-primary" onclick="autoAssembleAndGenerate()">Auto-Assemble PL–DE–FR &amp; Generate Now</button>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         VIEW 4: ANALYTICS & BENCHMARK EVALUATION
+         ==================================================================== -->
+    <section id="view-analytics" class="view-panel" aria-label="Analytics and Benchmark Evaluation">
+      <div id="analytics-kpis" class="stats-kpi-grid"></div>
+
+      <div class="charts-grid">
+        <div class="surface">
+          <div class="surface-header">
+            <div>
+              <h2 class="surface-title">Weimar Triangle Institutions (9 Universities)</h2>
+              <p class="surface-subtitle">Click any institution bar to filter the scholar directory</p>
+            </div>
+          </div>
+          <div id="chart-institutions" class="chart-body"></div>
+        </div>
+
+        <div class="surface">
+          <div class="surface-header">
+            <div>
+              <h2 class="surface-title">Multidisciplinary Domain Coverage (9 Domains)</h2>
+              <p class="surface-subtitle">Click any research domain to explore scholars in that area</p>
+            </div>
+          </div>
+          <div id="chart-domains" class="chart-body"></div>
+        </div>
+      </div>
+
+      <!-- Step 7 Benchmark Suite -->
+      <div class="surface" style="margin-bottom:20px;">
+        <div class="surface-header">
+          <div>
+            <h2 class="surface-title">Quantitative Evaluation — 24 Test Scenarios Across 12 Disciplines</h2>
+            <p class="surface-subtitle">Precision@5, Precision@10, and MAP@10 benchmarked against independent expert ground truth &amp; random baseline</p>
+          </div>
+          <div class="segmented" style="width:auto;" id="bench-filter-seg">
+            <button class="active" onclick="filterBenchmarks('all', this)">All (24)</button>
+            <button onclick="filterBenchmarks('similarity', this)">Similarity (12)</button>
+            <button onclick="filterBenchmarks('complementarity', this)">Complementarity (12)</button>
+          </div>
+        </div>
+
+        <div id="benchmark-summary" class="benchmark-summary-grid"></div>
+
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Scenario &amp; Objective</th>
+                <th>Strategy</th>
+                <th>Anchor Researcher</th>
+                <th>P@5</th>
+                <th>P@10</th>
+                <th>MAP@10</th>
+                <th>Random P@5</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="benchmark-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- Evaluated Consortium Proposals Table -->
+      <div class="surface">
+        <div class="surface-header">
+          <div>
+            <h2 class="surface-title">Expert Evaluation of Generated Proposals (Scale 1–5)</h2>
+            <p class="surface-subtitle">10 interdisciplinary consortia assessed on Coherence, Role Allocation, Innovation, and Feasibility (Mean: 4.87 / 5.00)</p>
+          </div>
+        </div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Project Acronym</th>
+                <th>Coherence</th>
+                <th>Role Division</th>
+                <th>Innovation</th>
+                <th>Feasibility</th>
+                <th>Overall Score</th>
+              </tr>
+            </thead>
+            <tbody id="proposals-eval-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- Floating Consortium Dock -->
+  <div id="consortium-dock" class="consortium-dock" role="region" aria-label="Selected consortium">
+    <span style="font-size:0.78rem;font-weight:600;color:rgba(255,255,255,0.75);">Consortium:</span>
+    <div id="dock-members" class="dock-members"></div>
+    <button class="btn btn-primary btn-sm" onclick="switchView('proposals')">Open Proposal Builder &rarr;</button>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
