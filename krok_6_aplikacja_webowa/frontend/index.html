@@ -36,7 +36,13 @@
         </nav>
       </div>
 
-      <div id="header-pulse" class="topbar-meta" aria-live="polite">Loading...</div>
+      <div class="topbar-right">
+        <div id="header-pulse" class="topbar-meta" aria-live="polite">Loading...</div>
+        <button id="llm-status-btn" class="llm-pill" onclick="openLlmModal()" title="Configure live LLM provider (Groq, Gemini, OpenRouter, Ollama, OpenAI)">
+          <span class="status-dot"></span>
+          <span id="llm-status-text">LLM Setup</span>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -178,6 +184,7 @@
           <button id="btn-generate-proposal" class="btn btn-primary" style="width:100%;" onclick="generateProposal()">
             Generate Proposal
           </button>
+          <p id="prop-llm-hint" class="help-note" style="text-align:center;margin-top:8px;"></p>
         </aside>
 
         <article id="proposal-preview" class="panel proposal-sheet" aria-live="polite">
@@ -278,6 +285,65 @@
     </section>
 
   </main>
+
+  <!-- LLM Configuration Modal -->
+  <div id="llm-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="llm-modal-title">
+    <div class="modal-dialog">
+      <div class="modal-head">
+        <h2 id="llm-modal-title">LLM Provider Configuration</h2>
+        <button class="x-btn" onclick="closeLlmModal()" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div>
+          <label for="llm-provider-select" class="label">Provider</label>
+          <select id="llm-provider-select" class="select" onchange="onLlmProviderChange()">
+            <option value="groq">Groq — Free API (Fast, no credit card, recommended)</option>
+            <option value="gemini">Google Gemini — Free API (AI Studio, no credit card)</option>
+            <option value="openrouter">OpenRouter — Free Models (:free routing)</option>
+            <option value="ollama">Ollama — Local Model (Unlimited, 100% offline)</option>
+            <option value="openai">OpenAI — Paid API (gpt-4o-mini)</option>
+            <option value="auto">Auto-detect (use first configured key or local Ollama)</option>
+          </select>
+          <p id="llm-provider-help" class="help-note"></p>
+        </div>
+
+        <div id="llm-key-group">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;">
+            <label for="llm-key-input" class="label">API Key</label>
+            <span id="llm-key-saved-badge" class="mono" style="font-size:0.74rem;color:var(--ink-muted);"></span>
+          </div>
+          <input id="llm-key-input" class="input mono" type="password" placeholder="Paste API key (stored locally in .llm_config.json)..." autocomplete="off" />
+        </div>
+
+        <div id="llm-ollama-group" style="display:none;">
+          <label for="llm-ollama-url" class="label">Ollama Server URL</label>
+          <input id="llm-ollama-url" class="input mono" type="text" value="http://localhost:11434" />
+          <p id="llm-ollama-detected" class="help-note"></p>
+        </div>
+
+        <div>
+          <label for="llm-model-input" class="label">Model Override (optional)</label>
+          <input id="llm-model-input" class="input mono" type="text" placeholder="Leave empty for automatic free model + 429 fallback" />
+        </div>
+
+        <div id="llm-test-result" class="test-result" aria-live="polite"></div>
+
+        <p class="help-note">
+          Keys are saved only in local gitignored <code>.llm_config.json</code> (never pushed to GitHub).
+          Live LLM powers <strong>RAG Explainability</strong>, <strong>Proposal Synthesis</strong>, and <strong>Profile Insights</strong>.
+        </p>
+      </div>
+
+      <div class="modal-foot">
+        <button id="btn-llm-test" class="btn btn-sm" onclick="testLlmConnection()">Test Connection</button>
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-ghost btn-sm" onclick="closeLlmModal()">Cancel</button>
+          <button id="btn-llm-save" class="btn btn-primary btn-sm" onclick="saveLlmConfig()">Save &amp; Activate</button>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div id="consortium-dock" class="dock" role="region" aria-label="Selected consortium">
     <span style="font-size:0.8rem;color:rgba(255,255,255,0.7);">Team:</span>

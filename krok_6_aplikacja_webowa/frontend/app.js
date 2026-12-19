@@ -27,9 +27,13 @@ const state = {
   matchMode: "complementarity",
   ragCache: {},
   ragOpen: {},
+  ragCtxOpen: {},
 
   consortium: [],
   proposal: null,
+
+  llmStatus: null,
+  profileLlmCache: {},
 };
 
 const COUNTRY_NAMES = {
@@ -96,18 +100,21 @@ async function initApp() {
   bindInputs();
 
   try {
-    const [statsRes, benchRes, allRes] = await Promise.all([
+    const [statsRes, benchRes, allRes, llmRes] = await Promise.all([
       fetch("/api/stats").then(r => r.json()),
       fetch("/api/benchmarks").then(r => r.json()),
       fetch("/api/researchers?sort=cited").then(r => r.json()),
+      fetch("/api/llm/status").then(r => r.json()),
     ]);
 
     state.stats = statsRes;
     state.benchmarks = benchRes;
     state.catalogAll = allRes.results || [];
     state.filtered = state.catalogAll;
+    state.llmStatus = llmRes;
 
     renderHeaderPulse();
+    renderLlmStatus();
     populateFilterDropdowns();
     renderDirectoryList();
     renderAnalytics();
@@ -480,8 +487,14 @@ function renderDossier(r) {
 
     <div class="dossier-body">
       <div>
-        <h3 class="sec-label">Profile Summary</h3>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <h3 class="sec-label" style="margin:0;">Profile Summary</h3>
+          <button id="btn-llm-profile" class="btn btn-xs" onclick="synthesizeProfileWithLlm('${escapeHtml(r.openalex_id)}')">
+            ${state.profileLlmCache[r.openalex_id] ? "Regenerate AI Portrait" : "Synthesize with LLM"}
+          </button>
+        </div>
         <p class="prose">${escapeHtml(r.profile_summary || "")}</p>
+        <div id="profile-llm-slot">${state.profileLlmCache[r.openalex_id] ? renderProfileLlmCard(state.profileLlmCache[r.openalex_id]) : ""}</div>
       </div>
 
       <div>
@@ -684,18 +697,18 @@ function renderMatchCard(item, rank, cardMode) {
         </div>
       </div>
 
-      <div id="rag-slot-${escapeHtml(ragKey)}">${isRagOpen && state.ragCache[ragKey] ? renderRagPanel(state.ragCache[ragKey]) : ""}</div>
+      <div id="rag-slot-${escapeHtml(ragKey)}">${isRagOpen && state.ragCache[ragKey] ? renderRagPanel(state.ragCache[ragKey], ragKey, p.openalex_id, cardMode) : ""}</div>
     </article>
   `;
 }
 
-async function toggleRagExplanation(targetId, cardMode) {
+async function toggleRagExplanation(targetId, cardMode, forceRegenerate = false) {
   if (!state.matchSource) return;
   const ragKey = `${state.matchSource.openalex_id}_${targetId}_${cardMode}`;
   const slot = document.getElementById(`rag-slot-${ragKey}`);
   const card = document.getElementById(`match-card-${ragKey}`);
 
-  if (state.ragOpen[ragKey]) {
+  if (!forceRegenerate && state.ragOpen[ragKey]) {
     state.ragOpen[ragKey] = false;
     if (slot) slot.innerHTML = "";
     const btn = card && card.querySelector(".match-btns button");
@@ -704,9 +717,14 @@ async function toggleRagExplanation(targetId, cardMode) {
   }
 
   state.ragOpen[ragKey] = true;
-  if (slot) slot.innerHTML = `<div class="rag-box"><span style="font-size:0.82rem;color:var(--ink-muted);">Retrieving publication evidence...</span></div>`;
+  const llmActive = state.llmStatus && state.llmStatus.enabled;
+  const loadMsg = llmActive
+    ? `Retrieving OpenAlex abstracts & generating RAG rationale via ${escapeHtml(state.llmStatus.active_provider_label)} (${escapeHtml(state.llmStatus.active_model)})...`
+    : "Retrieving publication evidence...";
 
-  if (!state.ragCache[ragKey]) {
+  if (slot) slot.innerHTML = `<div class="rag-box"><span style="font-size:0.82rem;color:var(--ink-muted);">${loadMsg}</span></div>`;
+
+  if (forceRegenerate || !state.ragCache[ragKey]) {
     const res = await fetch("/api/explain", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -714,30 +732,54 @@ async function toggleRagExplanation(targetId, cardMode) {
         source_id: state.matchSource.openalex_id,
         target_id: targetId,
         mode: cardMode,
+        use_llm: true,
       }),
     }).then(r => r.json());
     state.ragCache[ragKey] = res;
   }
 
-  if (slot) slot.innerHTML = renderRagPanel(state.ragCache[ragKey]);
+  if (slot) slot.innerHTML = renderRagPanel(state.ragCache[ragKey], ragKey, targetId, cardMode);
   const btn = card && card.querySelector(".match-btns button");
   if (btn) { btn.textContent = "Hide RAG Evidence"; btn.classList.add("btn-active"); }
 }
 
-function renderRagPanel(exp) {
+function toggleRagContext(ragKey) {
+  state.ragCtxOpen[ragKey] = !state.ragCtxOpen[ragKey];
+  const pre = document.getElementById(`rag-ctx-${ragKey}`);
+  const btn = document.getElementById(`rag-ctx-btn-${ragKey}`);
+  if (pre) pre.style.display = state.ragCtxOpen[ragKey] ? "block" : "none";
+  if (btn) btn.textContent = state.ragCtxOpen[ragKey] ? "Hide RAG Context" : "Inspect RAG Context";
+}
+
+function renderRagPanel(exp, ragKey, targetId, cardMode) {
   if (!exp || exp.error) return `<div class="rag-box">Unable to generate explanation.</div>`;
   const pa = exp.researcher_a.cited_publication || {};
   const pb = exp.researcher_b.cited_publication || {};
   const doiA = pa.doi ? (pa.doi.startsWith("http") ? pa.doi : `https://doi.org/${pa.doi}`) : "";
   const doiB = pb.doi ? (pb.doi.startsWith("http") ? pb.doi : `https://doi.org/${pb.doi}`) : "";
+  const latencyStr = exp.latency_ms ? ` · ${exp.latency_ms} ms` : "";
+  const ctxOpen = Boolean(state.ragCtxOpen[ragKey]);
 
   return `
     <div class="rag-box">
-      <div class="rag-head">
-        <strong>${escapeHtml(exp.mode)}</strong>
-        <span class="mono" style="color:var(--ink-muted);font-size:0.74rem;">${escapeHtml(exp.engine || "RAG")}</span>
+      <div class="rag-head" style="flex-wrap:wrap;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong>${escapeHtml(exp.mode)}</strong>
+          <span class="mono" style="color:${exp.used_llm ? "var(--success)" : "var(--ink-muted)"};font-size:0.74rem;">
+            ${escapeHtml(exp.engine || "RAG")}${latencyStr}
+          </span>
+          ${!exp.used_llm ? `<button class="inline-link" style="font-size:0.75rem;" onclick="openLlmModal()">Connect live LLM</button>` : ""}
+        </div>
+        <div style="display:flex;gap:6px;">
+          ${exp.rag_context_preview ? `<button id="rag-ctx-btn-${escapeHtml(ragKey)}" class="btn btn-xs" onclick="toggleRagContext('${escapeHtml(ragKey)}')">${ctxOpen ? "Hide RAG Context" : "Inspect RAG Context"}</button>` : ""}
+          <button class="btn btn-xs" onclick="toggleRagExplanation('${escapeHtml(targetId)}', '${escapeHtml(cardMode)}', true)">Regenerate</button>
+        </div>
       </div>
+
+      ${exp.fallback_reason ? `<div style="font-size:0.76rem;color:#991b1b;margin-bottom:8px;">LLM fallback triggered (${escapeHtml(exp.fallback_reason)}).</div>` : ""}
+
       <p class="rag-text">${escapeHtml(exp.detailed_explanation)}</p>
+
       <div class="rag-cites">
         <div class="rag-cite">
           <div class="rag-cite-who">${escapeHtml(exp.researcher_a.name)} (${escapeHtml(pa.year)})</div>
@@ -752,11 +794,16 @@ function renderRagPanel(exp) {
           ${doiB ? `<div style="margin-top:5px;"><a class="doi-link" href="${escapeHtml(doiB)}" target="_blank" rel="noopener">DOI &nearr;</a></div>` : ""}
         </div>
       </div>
+
       ${(exp.shared_keywords && exp.shared_keywords.length) ? `
         <div class="chip-row" style="align-items:center;">
           <span style="font-size:0.74rem;color:var(--ink-muted);margin-right:2px;">Bridge terms:</span>
           ${exp.shared_keywords.map(k => `<span class="chip chip-accent">${escapeHtml(k)}</span>`).join("")}
         </div>
+      ` : ""}
+
+      ${exp.rag_context_preview ? `
+        <pre id="rag-ctx-${escapeHtml(ragKey)}" class="rag-context-pre" style="display:${ctxOpen ? "block" : "none"};">${escapeHtml(exp.rag_context_preview)}</pre>
       ` : ""}
     </div>
   `;
@@ -916,7 +963,12 @@ async function generateProposal() {
   }
 
   const preview = document.getElementById("proposal-preview");
-  preview.innerHTML = `<div class="empty"><p>Generating proposal...</p></div>`;
+  const llmActive = state.llmStatus && state.llmStatus.enabled;
+  preview.innerHTML = `<div class="empty"><p>${
+    llmActive
+      ? `Synthesizing full grant proposal via ${escapeHtml(state.llmStatus.active_provider_label)} (${escapeHtml(state.llmStatus.active_model)})...`
+      : "Generating proposal..."
+  }</p></div>`;
 
   const focusTopic = document.getElementById("prop-focus-input").value.trim();
 
@@ -927,6 +979,7 @@ async function generateProposal() {
       body: JSON.stringify({
         researcher_ids: state.consortium.map(c => c.openalex_id),
         focus_topic: focusTopic,
+        use_llm: true,
       }),
     }).then(r => r.json());
 
@@ -937,7 +990,7 @@ async function generateProposal() {
 
     state.proposal = prop;
     renderProposalDocument(prop);
-    showToast(`Generated ${prop.acronym}`);
+    showToast(prop.used_llm ? `Synthesized ${prop.acronym} with ${prop.provider}` : `Generated ${prop.acronym}`);
   } catch (err) {
     preview.innerHTML = `<div class="empty"><p>Failed to generate proposal.</p></div>`;
   }
@@ -976,6 +1029,9 @@ function renderProposalDocument(p) {
   `).join("");
 
   const eo = p.expected_outcomes || {};
+  const methodLabel = p.used_llm
+    ? `${p.generation_engine}${p.latency_ms ? ` · ${p.latency_ms} ms` : ""}`
+    : (p.generation_engine || "Deterministic Fallback");
 
   document.getElementById("proposal-preview").innerHTML = `
     <div class="sheet-head">
@@ -991,11 +1047,16 @@ function renderProposalDocument(p) {
       </div>
     </div>
 
+    ${p.fallback_reason ? `<div style="margin-top:12px;font-size:0.78rem;color:#991b1b;">LLM fallback triggered (${escapeHtml(p.fallback_reason)}).</div>` : ""}
+
     <div class="sheet-meta">
       <div><label>Duration</label><span class="mono">${p.duration_months || 36} months</span></div>
       <div><label>Indicative budget</label><span class="mono">${escapeHtml(p.estimated_budget_eur || "€1.2M – €1.8M")}</span></div>
       <div><label>Countries</label><span class="mono">${(p.countries_covered || []).join(" · ")}</span></div>
-      <div><label>Method</label><span>${escapeHtml(p.generation_engine || "Structured Synthesis")}</span></div>
+      <div>
+        <label>Synthesis Engine</label>
+        <span style="color:${p.used_llm ? "var(--success)" : "var(--ink-secondary)"};">${escapeHtml(methodLabel)}</span>
+      </div>
     </div>
 
     <div class="sheet-sec">
@@ -1238,5 +1299,255 @@ function renderBenchmarkTable() {
     </tr>
   `).join("");
 }
+
+/* ==========================================================================
+   LLM Configuration Modal & Task 2 LLM Profile Synthesis
+   ========================================================================== */
+
+const LLM_PROVIDER_HELP = {
+  groq: 'Free tier, no credit card, fast inference (~0.5s). Automatic fallback across Llama 3.3 70B, GPT-OSS 20B & Llama 3.1 8B (100 req/day per model). Get a key at <a href="https://console.groq.com/keys" target="_blank" rel="noopener">console.groq.com/keys &nearr;</a>.',
+  gemini: 'Free tier via Google AI Studio (no credit card). Auto-discovers active Flash models. Get a key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey &nearr;</a>.',
+  openrouter: 'Free community models via <code>openrouter/free</code> auto-router (no credit card). Get a key at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener">openrouter.ai/keys &nearr;</a>.',
+  ollama: '100% local, unlimited requests/day, works offline. Install <a href="https://ollama.com" target="_blank" rel="noopener">ollama.com &nearr;</a> and run <code>ollama pull llama3.2</code>.',
+  openai: 'Uses OpenAI Chat Completions API (<code>gpt-4o-mini</code>). Get a key at <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener">platform.openai.com &nearr;</a>.',
+  auto: 'Automatically selects the first configured API key (Groq &rarr; Gemini &rarr; OpenRouter &rarr; OpenAI) or a running local Ollama instance.',
+};
+
+function renderLlmStatus() {
+  const s = state.llmStatus;
+  const btn = document.getElementById("llm-status-btn");
+  const txt = document.getElementById("llm-status-text");
+  const propHint = document.getElementById("prop-llm-hint");
+
+  if (!s || !btn || !txt) return;
+
+  if (s.enabled) {
+    btn.classList.add("connected");
+    const shortModel = (s.active_model || "").split("/").pop();
+    txt.textContent = `LLM: ${s.active_provider_label}${shortModel ? ` (${shortModel})` : ""}`;
+    if (propHint) {
+      propHint.innerHTML = `Active LLM: <strong>${escapeHtml(s.active_provider_label)}</strong> (<span class="mono">${escapeHtml(shortModel)}</span>)`;
+    }
+  } else {
+    btn.classList.remove("connected");
+    txt.textContent = "LLM Setup";
+    if (propHint) {
+      propHint.innerHTML = `Fallback mode · <button class="inline-link" onclick="openLlmModal()">Connect free LLM</button>`;
+    }
+  }
+}
+
+async function openLlmModal() {
+  try {
+    state.llmStatus = await fetch("/api/llm/status").then(r => r.json());
+    renderLlmStatus();
+  } catch (e) {}
+
+  const s = state.llmStatus || {};
+  const sel = document.getElementById("llm-provider-select");
+  const initialProv = (s.selected_mode && s.selected_mode !== "auto")
+    ? s.selected_mode
+    : (s.active_provider || "groq");
+  sel.value = initialProv;
+
+  document.getElementById("llm-key-input").value = "";
+  document.getElementById("llm-model-input").value = s.custom_model || "";
+  document.getElementById("llm-ollama-url").value = s.ollama_url || "http://localhost:11434";
+
+  const testBox = document.getElementById("llm-test-result");
+  testBox.className = "test-result";
+  testBox.textContent = "";
+
+  onLlmProviderChange();
+  document.getElementById("llm-modal").classList.add("open");
+}
+
+function closeLlmModal() {
+  document.getElementById("llm-modal").classList.remove("open");
+}
+
+function onLlmProviderChange() {
+  const prov = document.getElementById("llm-provider-select").value;
+  const s = state.llmStatus || { providers: {} };
+  const pInfo = (s.providers && s.providers[prov]) || {};
+
+  document.getElementById("llm-provider-help").innerHTML = LLM_PROVIDER_HELP[prov] || "";
+
+  const keyGroup = document.getElementById("llm-key-group");
+  const ollamaGroup = document.getElementById("llm-ollama-group");
+  const savedBadge = document.getElementById("llm-key-saved-badge");
+
+  if (prov === "ollama") {
+    keyGroup.style.display = "none";
+    ollamaGroup.style.display = "block";
+    const models = pInfo.models || [];
+    document.getElementById("llm-ollama-detected").innerHTML = models.length
+      ? `Detected local models: <code>${escapeHtml(models.join(", "))}</code>`
+      : `No running Ollama instance detected at this URL yet.`;
+  } else if (prov === "auto") {
+    keyGroup.style.display = "none";
+    ollamaGroup.style.display = "none";
+  } else {
+    keyGroup.style.display = "block";
+    ollamaGroup.style.display = "none";
+    if (pInfo.configured) {
+      const clearPart = pInfo.masked_key === "Saved locally"
+        ? ` · <button class="inline-link" onclick="clearSavedKey('${escapeHtml(prov)}')">Clear</button>`
+        : "";
+      savedBadge.innerHTML = `${escapeHtml(pInfo.masked_key)}${clearPart}`;
+    } else {
+      savedBadge.textContent = "Not set";
+    }
+  }
+}
+
+async function clearSavedKey(provider) {
+  const updated = await fetch("/api/llm/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ clear_provider: provider }),
+  }).then(r => r.json());
+  state.llmStatus = updated;
+  state.ragCache = {};
+  state.profileLlmCache = {};
+  renderLlmStatus();
+  onLlmProviderChange();
+  showToast(`Cleared saved ${provider} key.`);
+}
+
+async function testLlmConnection() {
+  const prov = document.getElementById("llm-provider-select").value;
+  const key = document.getElementById("llm-key-input").value.trim();
+  const model = document.getElementById("llm-model-input").value.trim();
+  const ollamaUrl = document.getElementById("llm-ollama-url").value.trim();
+  const box = document.getElementById("llm-test-result");
+  const btn = document.getElementById("btn-llm-test");
+
+  btn.disabled = true;
+  btn.textContent = "Testing...";
+  box.className = "test-result";
+  box.style.display = "block";
+  box.textContent = "Sending test prompt...";
+
+  try {
+    const res = await fetch("/api/llm/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider: prov,
+        api_key: key || null,
+        model: model || null,
+        ollama_url: ollamaUrl || null,
+      }),
+    }).then(r => r.json());
+
+    if (res.ok) {
+      box.className = "test-result ok";
+      box.textContent = `Connected: ${res.provider_label} · ${res.model} (${res.latency_ms} ms) — "${res.text}"`;
+    } else {
+      box.className = "test-result err";
+      box.textContent = `Connection failed: ${res.error || "Unknown error"}`;
+    }
+  } catch (err) {
+    box.className = "test-result err";
+    box.textContent = "Request failed while testing connection.";
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Test Connection";
+  }
+}
+
+async function saveLlmConfig() {
+  const prov = document.getElementById("llm-provider-select").value;
+  const key = document.getElementById("llm-key-input").value.trim();
+  const model = document.getElementById("llm-model-input").value.trim();
+  const ollamaUrl = document.getElementById("llm-ollama-url").value.trim();
+  const btn = document.getElementById("btn-llm-save");
+
+  btn.disabled = true;
+  try {
+    const payload = {
+      provider: prov,
+      model: model,
+      ollama_url: ollamaUrl || "http://localhost:11434",
+    };
+    if (key) payload.api_key = key;
+
+    const updated = await fetch("/api/llm/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).then(r => r.json());
+
+    state.llmStatus = updated;
+    state.ragCache = {};
+    state.profileLlmCache = {};
+    renderLlmStatus();
+    closeLlmModal();
+    showToast(
+      updated.enabled
+        ? `LLM active: ${updated.active_provider_label} (${updated.active_model})`
+        : "LLM settings saved (fallback mode)."
+    );
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function synthesizeProfileWithLlm(authorId) {
+  if (!state.llmStatus || !state.llmStatus.enabled) {
+    showToast("Connect a free LLM first (Groq, Gemini, or Ollama).");
+    openLlmModal();
+    return;
+  }
+  const slot = document.getElementById("profile-llm-slot");
+  const btn = document.getElementById("btn-llm-profile");
+  if (btn) { btn.disabled = true; btn.textContent = "Synthesizing..."; }
+  if (slot) {
+    slot.innerHTML = `<div class="llm-card-inset" style="font-size:0.82rem;color:var(--ink-muted);">Analyzing OpenAlex publications via ${escapeHtml(state.llmStatus.active_provider_label)} (${escapeHtml(state.llmStatus.active_model)})...</div>`;
+  }
+
+  try {
+    const res = await fetch("/api/profile/enhance", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ author_id: authorId }),
+    }).then(r => r.json());
+
+    if (!res.ok) {
+      if (slot) slot.innerHTML = `<div class="llm-card-inset" style="font-size:0.82rem;color:#991b1b;">${escapeHtml(res.error || "LLM synthesis failed.")}</div>`;
+      return;
+    }
+
+    state.profileLlmCache[authorId] = res;
+    if (slot) slot.innerHTML = renderProfileLlmCard(res);
+    showToast(`Profile synthesized (${res.latency_ms} ms)`);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Regenerate AI Portrait"; }
+  }
+}
+
+function renderProfileLlmCard(res) {
+  const strengths = (res.methodological_strengths || []).map(s => `<span class="chip">${escapeHtml(s)}</span>`).join("");
+  return `
+    <div class="llm-card-inset">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap;">
+        <strong style="font-size:0.8rem;">LLM Research Portrait</strong>
+        <span class="mono" style="font-size:0.72rem;color:var(--success);">${escapeHtml(res.provider)} (${escapeHtml(res.model)}) · ${res.latency_ms} ms</span>
+      </div>
+      <p class="prose" style="font-size:0.86rem;">${escapeHtml(res.executive_bio || "")}</p>
+      ${strengths ? `<div class="chip-row" style="margin-top:8px;">${strengths}</div>` : ""}
+      ${res.ideal_collaboration_angle ? `<p style="margin:8px 0 0;font-size:0.82rem;color:var(--ink-secondary);"><strong>Collaboration angle:</strong> ${escapeHtml(res.ideal_collaboration_angle)}</p>` : ""}
+    </div>
+  `;
+}
+
+// Close LLM modal on backdrop click or Escape
+document.getElementById("llm-modal").addEventListener("click", e => {
+  if (e.target.id === "llm-modal") closeLlmModal();
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") closeLlmModal();
+});
 
 initApp();

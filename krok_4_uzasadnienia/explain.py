@@ -1,13 +1,13 @@
 """
-STEP 4: Recommendation Explainability & RAG (Evidence-Grounded Rationale)
+STEP 4: Recommendation Explainability & RAG (Evidence-Grounded Rationale + LLM)
 Project: Weimar Research Hub (All Scientific Disciplines)
-Goal: For any recommended partner, explain why the collaboration is valuable
-      by citing concrete publications and reconstructed abstracts from both researchers.
-Technologies: RAG (Retrieval-Augmented Generation), optional OpenAI API, SQLite / PostgreSQL.
+Goal: For any recommended partner, retrieve the strongest overlapping publications
+      and reconstructed abstracts from both scholars (Retrieval), augment a grounded
+      academic prompt (Augmentation), and generate a concrete collaboration rationale
+      via live LLM (Groq / Gemini / OpenRouter / Ollama / OpenAI) with deterministic fallback.
 """
 
 import json
-import os
 import re
 import sys
 from pathlib import Path
@@ -18,6 +18,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from config import PROFILES_FILE
+from llm_client import llm_client
 
 RAG_STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "are", "was", "were",
@@ -51,10 +52,18 @@ def extract_meaningful_terms(pub):
     return {w for w in words if w not in RAG_STOPWORDS}
 
 
+def _clean_abstract(raw, limit=420):
+    text = re.sub(r"^abstract[\s:.\-]+", "", (raw or "").strip(), flags=re.IGNORECASE)
+    text = re.sub(r"\s+", " ", text).strip()
+    if len(text) > limit:
+        return text[:limit].rsplit(" ", 1)[0] + "..."
+    return text
+
+
 def find_best_matching_publications(pubs_a, pubs_b):
     """
-    Retrieval step (RAG): Identifies the publication pair (p_A, p_B) with the
-    strongest lexical and thematic overlap across both researchers' outputs.
+    Retrieval step (RAG): Ranks all publication pairs (p_A, p_B) by lexical and
+    topical overlap and returns the top anchor pair plus supporting publications.
     """
     invalid_titles = {"Brak tytułu", "Bez tytułu", "Untitled publication", ""}
     valid_a = [p for p in pubs_a if (p.get("title") or "").strip() not in invalid_titles]
@@ -65,9 +74,7 @@ def find_best_matching_publications(pubs_a, pubs_b):
     if not valid_b:
         valid_b = [{"title": "Recent research portfolio", "publication_year": 2024, "abstract": "", "topics": []}]
 
-    best_pair = None
-    max_score = -1
-
+    scored_pairs = []
     for pa in valid_a:
         terms_a = extract_meaningful_terms(pa)
         topics_a = {t.lower() for t in (pa.get("topics") or [])}
@@ -82,16 +89,23 @@ def find_best_matching_publications(pubs_a, pubs_b):
             if pa.get("abstract") and pb.get("abstract"):
                 score += 1
 
-            if score > max_score:
-                max_score = score
-                best_pair = {
-                    "pub_a": pa,
-                    "pub_b": pb,
-                    "overlap_keywords": common_words[:6],
-                    "common_topics": list(common_topics)[:3]
-                }
+            scored_pairs.append({
+                "score": score,
+                "pub_a": pa,
+                "pub_b": pb,
+                "overlap_keywords": common_words[:8],
+                "common_topics": list(common_topics)[:4],
+            })
 
-    return best_pair
+    scored_pairs.sort(key=lambda x: x["score"], reverse=True)
+    best = scored_pairs[0]
+
+    # Supporting context: top 2 distinct publications from each scholar for richer RAG grounding
+    context_a = [best["pub_a"]] + [p for p in valid_a if p is not best["pub_a"]][:1]
+    context_b = [best["pub_b"]] + [p for p in valid_b if p is not best["pub_b"]][:1]
+    best["context_pubs_a"] = context_a
+    best["context_pubs_b"] = context_b
+    return best
 
 
 class RecommendationExplainer:
@@ -106,33 +120,7 @@ class RecommendationExplainer:
             data = json.load(f)
         self.by_id = {r["openalex_id"]: r for r in data}
 
-    def _try_llm_explain(self, prompt):
-        """Optional OpenAI API synthesis when OPENAI_API_KEY is configured."""
-        api_key = os.environ.get("OPENAI_API_KEY")
-        if not api_key:
-            return None
-        try:
-            import urllib.request
-            payload = json.dumps({
-                "model": "gpt-4o-mini",
-                "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.4,
-                "max_tokens": 350
-            }).encode("utf-8")
-            req = urllib.request.Request(
-                "https://api.openai.com/v1/chat/completions",
-                data=payload,
-                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-                method="POST"
-            )
-            with urllib.request.urlopen(req, timeout=12) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                return data["choices"][0]["message"]["content"].strip()
-        except Exception:
-            pass
-        return None
-
-    def explain_recommendation(self, source_id, target_id, rec_type="complementarity"):
+    def explain_recommendation(self, source_id, target_id, rec_type="complementarity", use_llm=True):
         """Generates an evidence-grounded English RAG explanation citing concrete works."""
         source = self.by_id.get(source_id)
         target = self.by_id.get(target_id)
@@ -150,7 +138,7 @@ class RecommendationExplainer:
         field_b = target.get("field") or target.get("primary_domain", "Science")
         domain_b = target.get("primary_domain", field_b)
 
-        # Retrieval step (RAG)
+        # 1. RETRIEVAL (RAG)
         evidence = find_best_matching_publications(
             source.get("publications", []),
             target.get("publications", [])
@@ -161,63 +149,138 @@ class RecommendationExplainer:
 
         title_a = pub_a.get("title", "Selected baseline publication")
         year_a = pub_a.get("publication_year") or "n.d."
-        raw_abs_a = re.sub(r"^abstract[\s:.\-]+", "", (pub_a.get("abstract") or "").strip(), flags=re.IGNORECASE)
-        abs_a_snippet = raw_abs_a[:220].strip()
+        abs_a_excerpt = _clean_abstract(pub_a.get("abstract"), limit=240)
 
         title_b = pub_b.get("title", "Selected partner publication")
         year_b = pub_b.get("publication_year") or "n.d."
-        raw_abs_b = re.sub(r"^abstract[\s:.\-]+", "", (pub_b.get("abstract") or "").strip(), flags=re.IGNORECASE)
-        abs_b_snippet = raw_abs_b[:220].strip()
+        abs_b_excerpt = _clean_abstract(pub_b.get("abstract"), limit=240)
 
-        kw_str = ", ".join(keywords[:5]) if keywords else "convergent quantitative and analytical methodology"
+        kw_str = ", ".join(keywords[:6]) if keywords else "convergent quantitative and analytical methodology"
 
         comps_a = set(source.get("competencies") or [])
         comps_b = set(target.get("competencies") or [])
-        unique_b = sorted(list(comps_b - comps_a))[:4]
-        shared_comps = sorted(list(comps_a.intersection(comps_b)))[:4]
+        unique_b = sorted(list(comps_b - comps_a))[:5]
+        shared_comps = sorted(list(comps_a.intersection(comps_b)))[:5]
 
-        llm_prompt = (
-            f"Explain concisely in academic English why scientific collaboration between {name_a} ({affil_a}, {field_a}) "
-            f"and {name_b} ({affil_b}, {field_b}) under the '{rec_type}' matching strategy is high-value. "
-            f"Explicitly cite Publication A: '{title_a}' ({year_a}) and Publication B: '{title_b}' ({year_b}). "
-            f"Bridge terms: {kw_str}."
+        # 2. AUGMENTATION (Build grounded RAG context from retrieved OpenAlex abstracts)
+        ctx_blocks_a = []
+        for idx, p in enumerate(evidence["context_pubs_a"], 1):
+            ab = _clean_abstract(p.get("abstract"), limit=420)
+            ctx_blocks_a.append(
+                f"[A{idx}] \"{p.get('title')}\" ({p.get('publication_year') or 'n.d.'})\n"
+                f"Abstract: {ab or 'Not available in OpenAlex.'}"
+            )
+
+        ctx_blocks_b = []
+        for idx, p in enumerate(evidence["context_pubs_b"], 1):
+            ab = _clean_abstract(p.get("abstract"), limit=420)
+            ctx_blocks_b.append(
+                f"[B{idx}] \"{p.get('title')}\" ({p.get('publication_year') or 'n.d.'})\n"
+                f"Abstract: {ab or 'Not available in OpenAlex.'}"
+            )
+
+        rag_context_text = (
+            f"RESEARCHER A: {name_a} — {affil_a} | Field: {field_a} ({domain_a})\n"
+            f"Competencies A: {', '.join(list(comps_a)[:6])}\n"
+            + "\n".join(ctx_blocks_a)
+            + "\n\n"
+            + f"RESEARCHER B: {name_b} — {affil_b} | Field: {field_b} ({domain_b})\n"
+            + f"Competencies B: {', '.join(list(comps_b)[:6])}\n"
+            + "\n".join(ctx_blocks_b)
+            + f"\n\nRETRIEVED BRIDGE TERMS: {kw_str}"
         )
-        llm_text = self._try_llm_explain(llm_prompt)
 
-        if llm_text:
-            rationale_text = llm_text
-            engine_used = "RAG + OpenAI LLM"
-            mode_title = "Topic Similarity (RAG + LLM)" if rec_type == "similarity" else "Skill Complementarity (RAG + LLM)"
-        elif rec_type == "similarity":
-            engine_used = "Deterministic RAG Evidence Synthesis"
-            mode_title = "Shared Research Front (Topic Similarity)"
-            rationale_text = (
-                f"Collaboration between {name_a} ({affil_a}) and {name_b} ({affil_b}) builds on strong thematic "
-                f"convergence within {field_a} ({domain_a}).\n\n"
-                f"Publication Evidence:\n"
-                f"• {name_a} examines {kw_str} in \"{title_a}\" ({year_a}).\n"
-                f"• {name_b} advances closely aligned methods and experimental designs in \"{title_b}\" ({year_b}).\n\n"
-                f"Strategic Value: Shared technical vocabulary accelerates joint Q1 journal manuscripts, "
-                f"cross-institutional benchmark sharing, and co-supervised doctoral exchanges."
+        strategy_instruction = (
+            "Match Strategy: TOPIC SIMILARITY — focus on deep shared technical problems, aligned methodology, "
+            "and joint benchmarks within the same scientific front."
+            if rec_type == "similarity" else
+            "Match Strategy: SKILL COMPLEMENTARITY — focus on how their distinct disciplinary toolkits combine "
+            "synergistically across disciplines to unlock research neither scholar could execute alone."
+        )
+
+        system_prompt = (
+            "You are a senior European research grant advisor for the Weimar Research Hub (Poland, Germany, France). "
+            "Write strictly grounded, concise academic collaboration rationales using ONLY the retrieved OpenAlex "
+            "publications and abstracts provided. Never invent papers, datasets, or metrics not present in the context. "
+            "Output plain text (no markdown bolding ** or headers #) in 3 crisp paragraphs: "
+            "(1) Core Collaboration Thesis, (2) Grounded Publication Evidence citing the exact paper titles and years from [A1]/[B1], "
+            "and (3) Concrete Joint Research Direction & European Grant Fit (e.g., Horizon Europe / NCN–DFG–ANR). "
+            "Keep total length between 120 and 180 words."
+        )
+
+        user_prompt = f"{strategy_instruction}\n\nRETRIEVED EVIDENCE:\n{rag_context_text}"
+
+        # 3. GENERATION (Live LLM via UniversalLLMClient, with clean deterministic fallback)
+        used_llm = False
+        llm_provider = None
+        llm_model = None
+        latency_ms = None
+        fallback_reason = None
+
+        if use_llm:
+            llm_res = llm_client.generate(
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=0.35,
+                max_tokens=420,
+                expect_json=False,
             )
-        else:
-            engine_used = "Deterministic RAG Evidence Synthesis"
-            mode_title = "Interdisciplinary Synergy (Skill Complementarity)"
-            added_str = ", ".join(unique_b[:3]) if unique_b else f"{field_b} methodology"
-            rationale_text = (
-                f"Pairing {name_a} ({affil_a}, {field_a}) with {name_b} ({affil_b}, {field_b}) forms a high-leverage "
-                f"interdisciplinary alliance bridging [{domain_a}] and [{domain_b}].\n\n"
-                f"Publication Evidence:\n"
-                f"• {name_a} contributes domain methodology from \"{title_a}\" ({year_a}).\n"
-                f"• {name_b} brings complementary expertise in {added_str}, demonstrated in \"{title_b}\" ({year_b}).\n"
-                f"• Shared conceptual bridge: {kw_str}.\n\n"
-                f"Strategic Value: Combining distinct methodological toolkits strengthens competitiveness for "
-                f"Horizon Europe (ERC Synergy / Pillar II) and trilateral NCN–DFG–ANR Weimar Triangle grants."
-            )
+            if llm_res.get("ok") and llm_res.get("text"):
+                used_llm = True
+                rationale_text = llm_res["text"]
+                llm_provider = llm_res.get("provider_label")
+                llm_model = llm_res.get("model")
+                latency_ms = llm_res.get("latency_ms")
+                engine_used = f"RAG + {llm_provider} ({llm_model})"
+                mode_title = (
+                    "Topic Similarity (RAG + LLM)"
+                    if rec_type == "similarity"
+                    else "Skill Complementarity (RAG + LLM)"
+                )
+            else:
+                if llm_client.resolve_active_provider(check_ollama=False)[0] is not None:
+                    fallback_reason = llm_res.get("error")
+
+        if not used_llm:
+            engine_used = "Deterministic RAG Fallback (No LLM Active)"
+            if rec_type == "similarity":
+                mode_title = "Shared Research Front (Topic Similarity)"
+                rationale_text = (
+                    f"Collaboration between {name_a} ({affil_a}) and {name_b} ({affil_b}) builds on strong thematic "
+                    f"convergence within {field_a} ({domain_a}).\n\n"
+                    f"Publication Evidence:\n"
+                    f"• {name_a} examines {kw_str} in \"{title_a}\" ({year_a}).\n"
+                    f"• {name_b} advances closely aligned methods and experimental designs in \"{title_b}\" ({year_b}).\n\n"
+                    f"Strategic Value: Shared technical vocabulary accelerates joint Q1 journal manuscripts, "
+                    f"cross-institutional benchmark sharing, and co-supervised doctoral exchanges."
+                )
+            else:
+                mode_title = "Interdisciplinary Synergy (Skill Complementarity)"
+                added_str = ", ".join(unique_b[:3]) if unique_b else f"{field_b} methodology"
+                rationale_text = (
+                    f"Pairing {name_a} ({affil_a}, {field_a}) with {name_b} ({affil_b}, {field_b}) forms a high-leverage "
+                    f"interdisciplinary alliance bridging [{domain_a}] and [{domain_b}].\n\n"
+                    f"Publication Evidence:\n"
+                    f"• {name_a} contributes domain methodology from \"{title_a}\" ({year_a}).\n"
+                    f"• {name_b} brings complementary expertise in {added_str}, demonstrated in \"{title_b}\" ({year_b}).\n"
+                    f"• Shared conceptual bridge: {kw_str}.\n\n"
+                    f"Strategic Value: Combining distinct methodological toolkits strengthens competitiveness for "
+                    f"Horizon Europe (ERC Synergy / Pillar II) and trilateral NCN–DFG–ANR Weimar Triangle grants."
+                )
 
         return {
             "mode": mode_title,
             "engine": engine_used,
+            "used_llm": used_llm,
+            "provider": llm_provider,
+            "model": llm_model,
+            "latency_ms": latency_ms,
+            "fallback_reason": fallback_reason,
+            "rag_context_stats": {
+                "retrieved_publications": len(evidence["context_pubs_a"]) + len(evidence["context_pubs_b"]),
+                "context_chars": len(rag_context_text),
+            },
+            "rag_context_preview": rag_context_text,
             "researcher_a": {
                 "id": source_id,
                 "name": name_a,
@@ -228,7 +291,7 @@ class RecommendationExplainer:
                     "title": title_a,
                     "year": year_a,
                     "doi": pub_a.get("doi"),
-                    "abstract_excerpt": (abs_a_snippet + "...") if abs_a_snippet else ""
+                    "abstract_excerpt": abs_a_excerpt
                 }
             },
             "researcher_b": {
@@ -241,7 +304,7 @@ class RecommendationExplainer:
                     "title": title_b,
                     "year": year_b,
                     "doi": pub_b.get("doi"),
-                    "abstract_excerpt": (abs_b_snippet + "...") if abs_b_snippet else ""
+                    "abstract_excerpt": abs_b_excerpt
                 }
             },
             "shared_keywords": keywords,
@@ -261,4 +324,5 @@ if __name__ == "__main__":
     keys = list(explainer.by_id.keys())
     if len(keys) >= 2:
         res = explainer.explain_recommendation(keys[0], keys[1], rec_type="complementarity")
+        print(f"[{res['engine']}]\n")
         print(res["detailed_explanation"])

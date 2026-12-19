@@ -1,6 +1,6 @@
 """
 FastAPI Implementation for Weimar Research Hub (STEP 6)
-Matches technical specification: FastAPI + Swagger UI (/docs) + SQLite / PostgreSQL.
+Matches technical specification: FastAPI + Swagger UI (/docs) + SQLite / PostgreSQL + Universal LLM.
 """
 
 import sys
@@ -25,6 +25,10 @@ from app import (
     query_auto_consortium,
     query_benchmarks,
     query_explain,
+    query_llm_config,
+    query_llm_status,
+    query_llm_test,
+    query_profile_enhance,
     query_proposal,
     query_recommendations,
     query_researcher_detail,
@@ -34,8 +38,8 @@ from app import (
 
 app = FastAPI(
     title="Weimar Research Hub API",
-    description="Intelligent cross-border research partner discovery across Poland, Germany, and France (All scientific disciplines).",
-    version="3.0.0",
+    description="Intelligent cross-border research partner discovery across Poland, Germany, and France with RAG + LLM.",
+    version="3.1.0",
 )
 
 app.add_middleware(
@@ -53,11 +57,25 @@ class ExplainRequest(BaseModel):
     source_id: str
     target_id: str
     mode: Optional[str] = "complementarity"
+    use_llm: Optional[bool] = True
 
 
 class ProposalRequest(BaseModel):
     researcher_ids: List[str]
     focus_topic: Optional[str] = ""
+    use_llm: Optional[bool] = True
+
+
+class ProfileEnhanceRequest(BaseModel):
+    author_id: str
+
+
+class LLMConfigRequest(BaseModel):
+    provider: Optional[str] = "auto"
+    api_key: Optional[str] = None
+    model: Optional[str] = ""
+    ollama_url: Optional[str] = "http://localhost:11434"
+    clear_provider: Optional[str] = None
 
 
 @app.get("/api/researchers")
@@ -113,14 +131,43 @@ def get_recommendations(
 
 @app.post("/api/explain")
 def explain_recommendation(payload: ExplainRequest):
-    return query_explain(payload.source_id, payload.target_id, payload.mode or "complementarity")
+    return query_explain(
+        payload.source_id,
+        payload.target_id,
+        payload.mode or "complementarity",
+        use_llm=True if payload.use_llm is None else payload.use_llm,
+    )
 
 
 @app.post("/api/proposals")
 def generate_proposal_endpoint(payload: ProposalRequest):
     if not (2 <= len(payload.researcher_ids) <= 3):
         raise HTTPException(status_code=400, detail="Please select between 2 and 3 researchers")
-    return query_proposal(payload.researcher_ids, payload.focus_topic or "")
+    return query_proposal(
+        payload.researcher_ids,
+        payload.focus_topic or "",
+        use_llm=True if payload.use_llm is None else payload.use_llm,
+    )
+
+
+@app.post("/api/profile/enhance")
+def profile_enhance_endpoint(payload: ProfileEnhanceRequest):
+    return query_profile_enhance(payload.author_id)
+
+
+@app.get("/api/llm/status")
+def llm_status_endpoint():
+    return query_llm_status()
+
+
+@app.post("/api/llm/config")
+def llm_config_endpoint(payload: LLMConfigRequest):
+    return query_llm_config(payload.model_dump())
+
+
+@app.post("/api/llm/test")
+def llm_test_endpoint(payload: LLMConfigRequest):
+    return query_llm_test(payload.model_dump())
 
 
 @app.get("/api/auto-consortium")

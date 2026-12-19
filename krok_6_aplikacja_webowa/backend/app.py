@@ -30,6 +30,7 @@ if str(ROOT_DIR) not in sys.path:
 from krok_3_rekomendacje.recommend import PartnerRecommender
 from krok_4_uzasadnienia.explain import RecommendationExplainer
 from krok_5_propozycje.generate_proposals import ProposalGenerator
+from llm_client import llm_client
 
 FRONTEND_DIR = CURRENT_DIR.parent / "frontend"
 BENCHMARK_CSV = ROOT_DIR / "krok_7_eksperymenty" / "wyniki_eksperymentow.csv"
@@ -223,14 +224,93 @@ def query_recommendations(source_id, mode="similarity", top_k=6, different_count
     }
 
 
-def query_explain(source_id, target_id, mode="complementarity"):
+def query_explain(source_id, target_id, mode="complementarity", use_llm=True):
     ensure_modules()
-    return explainer.explain_recommendation(source_id, target_id, rec_type=mode)
+    return explainer.explain_recommendation(source_id, target_id, rec_type=mode, use_llm=use_llm)
 
 
-def query_proposal(researcher_ids, focus_topic=""):
+def query_proposal(researcher_ids, focus_topic="", use_llm=True):
     ensure_modules()
-    return proposal_gen.generate_proposal(researcher_ids, focus_topic=focus_topic)
+    return proposal_gen.generate_proposal(researcher_ids, focus_topic=focus_topic, use_llm=use_llm)
+
+
+def query_profile_enhance(author_id):
+    """STEP 2 (LLM Profiling): Synthesizes an executive research portrait from OpenAlex abstracts."""
+    ensure_modules()
+    r = recommender.by_id.get(author_id)
+    if not r:
+        return {"error": "Researcher not found"}
+
+    pubs = r.get("publications", [])[:4]
+    pub_blocks = []
+    for i, p in enumerate(pubs, 1):
+        ab = (p.get("abstract") or "").strip()[:360]
+        pub_blocks.append(f"[{i}] \"{p.get('title')}\" ({p.get('publication_year') or 'n.d.'}) — {ab}")
+
+    system_prompt = (
+        "You are an academic research profiler for the Weimar Research Hub (Poland, Germany, France). "
+        "Using ONLY the researcher's OpenAlex metadata and publications provided, return a concise JSON object with:\n"
+        '{"executive_bio": "3-sentence academic summary highlighting core problems and methods", '
+        '"methodological_strengths": ["strength 1", "strength 2", "strength 3"], '
+        '"ideal_collaboration_angle": "1-2 sentences describing what complementary partner profile creates highest synergy."}'
+    )
+    user_prompt = (
+        f"Researcher: {r.get('name')} ({r.get('affiliation_full') or r.get('affiliation')}, {r.get('country')})\n"
+        f"Domain: {r.get('primary_domain')} | Field: {r.get('field')} | Subfield: {r.get('subfield')}\n"
+        f"Competencies: {', '.join((r.get('competencies') or [])[:8])}\n"
+        f"Metrics: {r.get('works_count')} works, {r.get('cited_by_count')} citations, h-index {r.get('h_index')}\n"
+        f"Publications:\n" + ("\n".join(pub_blocks) if pub_blocks else "No abstracts available.")
+    )
+
+    res = llm_client.generate(
+        system_prompt=system_prompt,
+        user_prompt=user_prompt,
+        temperature=0.3,
+        max_tokens=420,
+        expect_json=True,
+    )
+    if not res.get("ok"):
+        return {
+            "ok": False,
+            "used_llm": False,
+            "error": res.get("error") or "No LLM configured. Open LLM Setup in the top bar to connect Groq, Gemini, OpenRouter, or Ollama.",
+        }
+
+    parsed = res.get("json") or {}
+    return {
+        "ok": True,
+        "used_llm": True,
+        "provider": res.get("provider_label"),
+        "model": res.get("model"),
+        "latency_ms": res.get("latency_ms"),
+        "executive_bio": parsed.get("executive_bio") or res.get("text"),
+        "methodological_strengths": parsed.get("methodological_strengths") or [],
+        "ideal_collaboration_angle": parsed.get("ideal_collaboration_angle") or "",
+    }
+
+
+def query_llm_status():
+    return llm_client.get_status()
+
+
+def query_llm_config(data):
+    if data.get("clear_provider"):
+        return llm_client.clear_provider_key(data["clear_provider"])
+    return llm_client.update_config(
+        provider=data.get("provider", "auto"),
+        api_key=data.get("api_key"),
+        model=data.get("model", ""),
+        ollama_url=data.get("ollama_url", "http://localhost:11434"),
+    )
+
+
+def query_llm_test(data):
+    return llm_client.test_connection(
+        provider=data.get("provider") or None,
+        api_key=data.get("api_key") or None,
+        model=data.get("model") or None,
+        ollama_url=data.get("ollama_url") or None,
+    )
 
 
 def query_auto_consortium(anchor_id=None):
@@ -420,18 +500,42 @@ if HAS_FLASK:
         source_id = data.get("source_id")
         target_id = data.get("target_id")
         mode = data.get("mode", "complementarity")
+        use_llm = bool(data.get("use_llm", True))
         if not source_id or not target_id:
             return jsonify({"error": "Both source_id and target_id are required"}), 400
-        return jsonify(query_explain(source_id, target_id, mode))
+        return jsonify(query_explain(source_id, target_id, mode, use_llm=use_llm))
 
     @app.route("/api/proposals", methods=["POST"])
     def api_proposals():
         data = request.get_json() or {}
         researcher_ids = data.get("researcher_ids", [])
         focus_topic = data.get("focus_topic", "")
+        use_llm = bool(data.get("use_llm", True))
         if not (2 <= len(researcher_ids) <= 3):
             return jsonify({"error": "Please select between 2 and 3 researchers"}), 400
-        return jsonify(query_proposal(researcher_ids, focus_topic))
+        return jsonify(query_proposal(researcher_ids, focus_topic, use_llm=use_llm))
+
+    @app.route("/api/profile/enhance", methods=["POST"])
+    def api_profile_enhance():
+        data = request.get_json() or {}
+        author_id = data.get("author_id", "")
+        if not author_id:
+            return jsonify({"error": "author_id is required"}), 400
+        return jsonify(query_profile_enhance(author_id))
+
+    @app.route("/api/llm/status", methods=["GET"])
+    def api_llm_status():
+        return jsonify(query_llm_status())
+
+    @app.route("/api/llm/config", methods=["POST"])
+    def api_llm_config():
+        data = request.get_json() or {}
+        return jsonify(query_llm_config(data))
+
+    @app.route("/api/llm/test", methods=["POST"])
+    def api_llm_test():
+        data = request.get_json() or {}
+        return jsonify(query_llm_test(data))
 
     @app.route("/api/auto-consortium", methods=["GET"])
     def api_auto_consortium():
@@ -489,6 +593,8 @@ class FallbackHandler(BaseHTTPRequestHandler):
             self._send_static(path.lstrip("/"))
         elif path == "/api/stats":
             self._send_json(query_stats())
+        elif path == "/api/llm/status":
+            self._send_json(query_llm_status())
         elif path == "/api/benchmarks":
             self._send_json(query_benchmarks())
         elif path == "/api/auto-consortium":
@@ -541,17 +647,29 @@ class FallbackHandler(BaseHTTPRequestHandler):
             source_id = data.get("source_id")
             target_id = data.get("target_id")
             mode = data.get("mode", "complementarity")
+            use_llm = bool(data.get("use_llm", True))
             if not source_id or not target_id:
                 self._send_json({"error": "Both source_id and target_id are required"}, 400)
             else:
-                self._send_json(query_explain(source_id, target_id, mode))
+                self._send_json(query_explain(source_id, target_id, mode, use_llm=use_llm))
         elif path == "/api/proposals":
             researcher_ids = data.get("researcher_ids", [])
             focus_topic = data.get("focus_topic", "")
+            use_llm = bool(data.get("use_llm", True))
             if not (2 <= len(researcher_ids) <= 3):
                 self._send_json({"error": "Please select between 2 and 3 researchers"}, 400)
             else:
-                self._send_json(query_proposal(researcher_ids, focus_topic))
+                self._send_json(query_proposal(researcher_ids, focus_topic, use_llm=use_llm))
+        elif path == "/api/profile/enhance":
+            author_id = data.get("author_id", "")
+            if not author_id:
+                self._send_json({"error": "author_id is required"}, 400)
+            else:
+                self._send_json(query_profile_enhance(author_id))
+        elif path == "/api/llm/config":
+            self._send_json(query_llm_config(data))
+        elif path == "/api/llm/test":
+            self._send_json(query_llm_test(data))
         else:
             self._send_json({"error": "Not found"}, 404)
 
@@ -561,9 +679,14 @@ class FallbackHandler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     ensure_modules()
+    status = query_llm_status()
     port = int(os.environ.get("PORT", 5000))
     print("=" * 72)
     print(f"Weimar Research Hub running at: http://localhost:{port}")
+    if status["enabled"]:
+        print(f"Active LLM: {status['active_provider_label']} ({status['active_model']})")
+    else:
+        print("Active LLM: None (Deterministic Fallback — click 'LLM Setup' in the top bar to connect Groq/Gemini/Ollama)")
     print("=" * 72)
     if HAS_FLASK:
         app.run(host="0.0.0.0", port=port, debug=False)
