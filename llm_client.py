@@ -30,9 +30,9 @@ HTTP_USER_AGENT = "WeimarResearchHub/3.1 (Academic Research Prototype)"
 DEFAULT_MODELS = {
     "groq": [
         "llama-3.3-70b-versatile",
-        "openai/gpt-oss-20b",
         "llama-3.1-8b-instant",
-        "qwen/qwen3-32b",
+        "openai/gpt-oss-20b",
+        "openai/gpt-oss-120b",
     ],
     "gemini": [
         "gemini-2.5-flash",
@@ -311,14 +311,51 @@ class UniversalLLMClient:
             "providers": configured,
         }
 
+    def _discover_groq_models(self, api_key):
+        """Queries Groq /models endpoint for currently accessible chat models."""
+        cache = getattr(self, "_discovered_groq_models", None)
+        if cache is not None:
+            return cache
+        status, data = _http_json(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=8,
+            method="GET",
+        )
+        discovered = []
+        skip_tokens = ("whisper", "guard", "tts", "orpheus", "playai", "embed", "safeguard", "compound", "prompt-guard")
+        if status == 200 and isinstance(data, dict):
+            for m in data.get("data", []):
+                mid = (m.get("id") or "").strip()
+                if not mid:
+                    continue
+                low = mid.lower()
+                if any(tok in low for tok in skip_tokens):
+                    continue
+                discovered.append(mid)
+        # Prefer versatile / standard instruct models ahead of reasoning/preview models
+        discovered.sort(key=lambda x: (
+            0 if "llama-3.3-70b" in x else (1 if "llama-3.1-8b" in x else (2 if "gpt-oss" in x else 3)),
+            x
+        ))
+        self._discovered_groq_models = discovered
+        return discovered
+
     def _call_openai_compatible(self, endpoint, api_key, models, system_prompt, user_prompt,
-                                temperature=0.35, max_tokens=550, expect_json=False, extra_headers=None):
+                                temperature=0.35, max_tokens=550, expect_json=False, extra_headers=None,
+                                discover_fn=None):
         headers = {"Authorization": f"Bearer {api_key}"}
         if extra_headers:
             headers.update(extra_headers)
 
-        last_err = None
-        for model in models:
+        candidate_models = list(dict.fromkeys(models))
+        errors = []
+        tried_discovery = False
+        idx = 0
+
+        while idx < len(candidate_models):
+            model = candidate_models[idx]
+            idx += 1
             payload = {
                 "model": model,
                 "messages": [
@@ -345,7 +382,8 @@ class UniversalLLMClient:
             if status == 200 and isinstance(body, dict):
                 choices = body.get("choices") or []
                 if choices:
-                    content = (choices[0].get("message") or {}).get("content") or ""
+                    msg = choices[0].get("message") or {}
+                    content = msg.get("content") or ""
                     cleaned = _strip_reasoning_tags(content)
                     if cleaned:
                         return {
@@ -354,13 +392,22 @@ class UniversalLLMClient:
                             "model": body.get("model") or model,
                             "latency_ms": elapsed_ms,
                         }
+                    finish = choices[0].get("finish_reason") or "unknown"
+                    errors.append(f"{model}: empty content (finish={finish})")
+                else:
+                    errors.append(f"{model}: empty choices")
+            else:
+                msg_detail = str(body.get("body", body))[:120].replace("\n", " ")
+                errors.append(f"{model}: HTTP {status} ({msg_detail})")
+                if status in (401, 403):
+                    break
+                if status == 404 and discover_fn and not tried_discovery:
+                    tried_discovery = True
+                    for discovered in discover_fn(api_key):
+                        if discovered not in candidate_models:
+                            candidate_models.append(discovered)
 
-            last_err = f"HTTP {status}: {str(body.get('body', body))[:200]}"
-            # On 401/403 (bad key), don't waste retries on other models
-            if status in (401, 403):
-                break
-
-        return {"ok": False, "error": last_err or "Unknown API error"}
+        return {"ok": False, "error": " | ".join(errors[-3:]) if errors else "Unknown API error"}
 
     def _call_gemini(self, api_key, models, system_prompt, user_prompt,
                      temperature=0.35, max_tokens=650, expect_json=False):
@@ -485,6 +532,7 @@ class UniversalLLMClient:
                     "https://api.groq.com/openai/v1/chat/completions",
                     api_key, model_chain, system_prompt, user_prompt,
                     temperature=temperature, max_tokens=max_tokens, expect_json=expect_json,
+                    discover_fn=self._discover_groq_models,
                 )
             elif provider == "openrouter":
                 res = self._call_openai_compatible(

@@ -222,7 +222,7 @@ class RecommendationExplainer:
                 system_prompt=system_prompt,
                 user_prompt=user_prompt,
                 temperature=0.35,
-                max_tokens=420,
+                max_tokens=900,
                 expect_json=False,
             )
             if llm_res.get("ok") and llm_res.get("text"):
