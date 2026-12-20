@@ -104,34 +104,34 @@ class ProposalGenerator:
             '  "project_title": "Specific, publication-grade grant title (10-18 words)",\n'
             '  "scientific_rationale": "Concise 3-4 sentence executive rationale explaining the specific synergy between these scholars\' actual methods and papers.",\n'
             '  "work_packages": [\n'
-            f'    // Exactly {n_wps} work packages: WP1..WP{len(selected)} led by P1..P{len(selected)}, plus WP{n_wps} for cross-consortium integration & validation\n'
             '    {\n'
             '      "wp_id": "WP1",\n'
             '      "title": "Specific technical WP title",\n'
             '      "leader": "Researcher Name (Affiliation, Country)",\n'
-            '      "duration": "M1–M24",\n'
+            '      "duration": "M1-M24",\n'
             '      "tasks": ["Concrete task 1 referencing their methods/paper", "Concrete task 2", "Concrete task 3"],\n'
-            '      "deliverable": "D1.1 — Concrete artifact, dataset, or validated model"\n'
+            '      "deliverable": "D1.1 - Concrete artifact, dataset, or validated model"\n'
             '    }\n'
             '  ],\n'
-            '  "timeline_milestones": [\n'
-            '    {"phase": "Year 1 (M1–M12)", "title": "Short phase title", "details": "Concrete milestone sentence."},\n'
-            '    {"phase": "Year 2 (M13–M24)", "title": "Short phase title", "details": "Concrete milestone sentence."},\n'
-            '    {"phase": "Year 3 (M25–M36)", "title": "Short phase title", "details": "Concrete milestone sentence."}\n'
+            f'  "timeline_milestones": [\n'
+            '    {"phase": "Year 1 (M1-M12)", "title": "Short phase title", "details": "Concrete milestone sentence."},\n'
+            '    {"phase": "Year 2 (M13-M24)", "title": "Short phase title", "details": "Concrete milestone sentence."},\n'
+            '    {"phase": "Year 3 (M25-M36)", "title": "Short phase title", "details": "Concrete milestone sentence."}\n'
             '  ],\n'
             '  "expected_outcomes": {\n'
             '    "publications": ["Specific Q1 journal target / paper theme 1", "Conference / paper theme 2"],\n'
             '    "software_and_artifacts": ["Specific open-source tool or benchmark 1", "Dataset or protocol 2"],\n'
             '    "international_impact": "2-sentence concrete summary of trilateral/bilateral European scientific impact and PhD mobility."\n'
             '  }\n'
-            "}"
+            "}\n"
+            f"IMPORTANT: Generate exactly {n_wps} work_packages (WP1..WP{len(selected)} led by P1..P{len(selected)}, plus WP{n_wps} for cross-consortium integration & validation). Output strict JSON with no comments or markdown fences."
         )
 
         return llm_client.generate(
             system_prompt=system_prompt,
             user_prompt=user_prompt,
-            temperature=0.45,
-            max_tokens=1300,
+            temperature=0.4,
+            max_tokens=2400,
             expect_json=True,
         )
 

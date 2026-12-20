@@ -88,7 +88,7 @@ def _strip_reasoning_tags(text):
 
 
 def extract_json_object(text):
-    """Safely extracts a JSON object from an LLM response (handles fences and prose)."""
+    """Safely extracts a JSON object from an LLM response (handles fences, comments, and prose)."""
     if not text:
         return None
     cleaned = _strip_reasoning_tags(text)
@@ -101,10 +101,15 @@ def extract_json_object(text):
         start = cleaned.find("{")
         end = cleaned.rfind("}")
         if start != -1 and end > start:
+            candidate = cleaned[start:end + 1]
             try:
-                return json.loads(cleaned[start:end + 1])
+                return json.loads(candidate)
             except Exception:
-                return None
+                no_comments = re.sub(r"^\s*//.*$", "", candidate, flags=re.MULTILINE)
+                try:
+                    return json.loads(no_comments)
+                except Exception:
+                    return None
     return None
 
 
